@@ -262,3 +262,23 @@ test("controller waits for socket write callbacks and propagates write errors", 
   callback(Error("socket write failed"));
   await assert.rejects(failed, /socket write failed/);
 });
+
+
+test("empty environment address falls back to configured address", async () => {
+  const result = await cli(["status"], { env: { FIREPLACE_IP: "" }, config: { ip: "192.0.2.2" } });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.calls[0][1], "192.0.2.2");
+});
+
+test("failed ignition write clears the in-progress flag so ignition can retry", async () => {
+  const controller = new FireplaceCliController("192.0.2.1");
+  controller.sendCommand = async () => { throw Error("ignition write failed"); };
+  await assert.rejects(controller.igniteFireplace(), /ignition write failed/);
+  assert.equal(controller.igniting, false);
+  let writes = 0;
+  controller.sendCommand = async () => { writes++; return true; };
+  controller.waitForTransition = async () => true;
+  controller.refreshStatus = async () => undefined;
+  assert.equal(await controller.igniteFireplace(), true);
+  assert.equal(writes, 1);
+});

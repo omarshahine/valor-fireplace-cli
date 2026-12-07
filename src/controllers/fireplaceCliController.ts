@@ -57,7 +57,12 @@ export class FireplaceCliController extends EventEmitter {
     }
     console.log("Igniting fireplace...");
     this.igniting = true;
-    await this.sendCommand("314103");
+    try {
+      await this.sendCommand("314103");
+    } catch (error) {
+      this.igniting = false;
+      throw error;
+    }
     // Poll until guardFlame catches (success) or we hit the ceiling. Mertik's
     // own ignition cycle takes up to ~60s; we ceiling at 90s with a tick every
     // 3s so the user sees the wait is real, not hung.

@@ -33,7 +33,7 @@ if (command === "raw") {
 } else if (operands.length > requiredOperands) {
   explicitIp = operands[requiredOperands];
 }
-const ip = explicitIp ?? process.env.FIREPLACE_IP ?? config.ip ?? "";
+const ip = explicitIp ?? (process.env.FIREPLACE_IP || config.ip || "");
 
 if (!NO_IP_COMMANDS.has(command)) {
   if (!ip || !isValidIP(ip)) {
