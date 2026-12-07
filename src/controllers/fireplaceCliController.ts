@@ -57,7 +57,7 @@ export class FireplaceCliController extends EventEmitter {
     }
     console.log("Igniting fireplace...");
     this.igniting = true;
-    this.sendCommand("314103").catch(() => {});
+    await this.sendCommand("314103");
     // Poll until guardFlame catches (success) or we hit the ceiling. Mertik's
     // own ignition cycle takes up to ~60s; we ceiling at 90s with a tick every
     // 3s so the user sees the wait is real, not hung.
@@ -85,7 +85,7 @@ export class FireplaceCliController extends EventEmitter {
     }
     console.log("Turning off guard flame...");
     this.shuttingDown = true;
-    this.sendCommand("313003").catch(() => {});
+    await this.sendCommand("313003");
     // Empirically shutdown takes ~25-30s on a warm system (gas valve closes,
     // pilot millivolts decay, thermopile latch releases). One observed run
     // at 2026-05-17 completed in 26s — comfortably under the 45s ceiling
@@ -246,7 +246,9 @@ export class FireplaceCliController extends EventEmitter {
     const prefix = "0233303330333033303830";
     const packet = Buffer.from(prefix + command, "hex");
     const sock = await this.ensureClient();
-    return sock.write(packet);
+    return new Promise<boolean>((resolve, reject) => {
+      sock.write(packet, (err) => err ? reject(err) : resolve(true));
+    });
   }
 
   private reachable(): boolean {
@@ -257,25 +259,31 @@ export class FireplaceCliController extends EventEmitter {
 
   private delay = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-  private resetFlameHeight(): void {
+  private async resetFlameHeight(): Promise<void> {
     const msg = "3136" + FlameHeight.Step11 + "03";
-    this.sendCommand(msg).catch(() => {});
+    await this.sendCommand(msg);
   }
 
-  private async setFlameHeight(temperature: number) {
+  private async setFlameHeight(temperature: number, eco = false) {
     const percentage = (temperature - 5) / 31;
     const height = FlameHeightUtils.ofPercentage(percentage);
     console.log(`Setting flame height to ${height.toString()}`);
     this.height = height;
-    this.resetFlameHeight();
-    await this.delay(10_000);
+    await this.resetFlameHeight();
+    if (eco) {
+      await this.delay(2_000);
+      await this.setEcoMode();
+      await this.delay(8_000);
+    } else {
+      await this.delay(10_000);
+    }
     const msg = "3136" + height + "03";
-    this.sendCommand(msg).catch(() => {});
+    await this.sendCommand(msg);
     await this.delay(1_000);
   }
 
   private async setTemperatureInternal(temperature: number) {
-    this.setTemperatureMode().catch(() => {});
+    await this.setTemperatureMode();
     await this.delay(1_000);
     if (this?.lastStatus?.targetTemperature !== temperature) {
       await this.setTemperatureValue(temperature);
@@ -285,7 +293,7 @@ export class FireplaceCliController extends EventEmitter {
   private async setTemperatureValue(temperature: number) {
     const value = TemperatureRangeUtils.toBits(temperature);
     const msg = "42324644303" + value + "03";
-    this.sendCommand(msg).catch(() => {});
+    await this.sendCommand(msg);
     await this.delay(1_000);
   }
 
@@ -323,14 +331,14 @@ export class FireplaceCliController extends EventEmitter {
 
     switch (mode) {
       case OperationMode.Manual:
-        this.setManualMode().catch(() => {});
+        await this.setManualMode();
         await this.delay(2_000);
-        this.setFlameHeight(targetTemperature);
+        await this.setFlameHeight(targetTemperature);
         break;
       case OperationMode.Eco:
-        this.setFlameHeight(targetTemperature);
-        await this.delay(2_000);
-        this.setEcoMode().catch(() => {});
+        // Reset first, enable Eco after two seconds, then apply the target
+        // height at the original ten-second mark. Await the entire sequence.
+        await this.setFlameHeight(targetTemperature, true);
         break;
       case OperationMode.Temperature:
         await this.setTemperatureInternal(targetTemperature);
@@ -369,6 +377,12 @@ export class FireplaceCliController extends EventEmitter {
       }
     }
     return undefined;
+  }
+
+  private async requireStatus(): Promise<FireplaceStatus> {
+    const status = await this.refreshStatus();
+    if (!status) throw new Error("Unable to retrieve status");
+    return status;
   }
 
   private closeConnection() {
@@ -425,10 +439,10 @@ export class FireplaceCliController extends EventEmitter {
   public async turnOn() {
     try {
       console.log("Turning on fireplace...");
-      await this.refreshStatus();
+      await this.requireStatus();
       const ok = await this.setModeInternal(OperationMode.Temperature, 20);
       await this.delay(5_000);
-      const status = await this.refreshStatus();
+      const status = await this.requireStatus();
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));
@@ -436,7 +450,7 @@ export class FireplaceCliController extends EventEmitter {
       if (ok && status?.guardFlameOn) {
         console.log("✓ Fireplace turned on");
       } else {
-        console.log("⚠ Turn-on did not complete — see status above. Try again or check the appliance.");
+        throw new Error("Turn-on did not complete; check the appliance status");
       }
     } finally {
       this.closeConnection();
@@ -446,18 +460,18 @@ export class FireplaceCliController extends EventEmitter {
   public async turnOff() {
     try {
       console.log("Turning off fireplace...");
-      await this.refreshStatus();
+      await this.requireStatus();
       const ok = await this.setModeInternal(OperationMode.Off);
       await this.delay(5_000);
-      const status = await this.refreshStatus();
+      const status = await this.requireStatus();
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));
       }
-      if (ok && !status?.guardFlameOn) {
+      if (ok && status && !status.guardFlameOn) {
         console.log("✓ Fireplace turned off");
       } else {
-        console.log("⚠ Shutdown did not complete within the timeout — see status above. The receiver may still be in transition; re-run `valor-cli status` in a few seconds.");
+        throw new Error("Shutdown did not complete; check the appliance status");
       }
     } finally {
       this.closeConnection();
@@ -473,7 +487,7 @@ export class FireplaceCliController extends EventEmitter {
         console.log("Fireplace Status:");
         console.log(this.formatStatus(status));
       } else {
-        console.log("Unable to retrieve status");
+        throw new Error("Unable to retrieve status");
       }
     } finally {
       this.closeConnection();
@@ -483,10 +497,10 @@ export class FireplaceCliController extends EventEmitter {
   public async setMode(mode: OperationMode) {
     try {
       console.log(`Setting mode to ${OperationMode[mode]}...`);
-      await this.refreshStatus();
-      await this.setModeInternal(mode);
+      await this.requireStatus();
+      if (!await this.setModeInternal(mode)) throw new Error("Mode change did not complete");
       await this.delay(5_000);
-      const status = await this.refreshStatus();
+      const status = await this.requireStatus();
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));
@@ -505,13 +519,15 @@ export class FireplaceCliController extends EventEmitter {
           this.useFahrenheit
         )}...`
       );
-      await this.refreshStatus();
+      await this.requireStatus();
 
       const currentMode = this.lastStatus?.mode || OperationMode.Off;
 
       if (currentMode === OperationMode.Off) {
         console.log("Fireplace is off, turning on first...");
-        await this.setModeInternal(OperationMode.Temperature, temperature);
+        if (!await this.setModeInternal(OperationMode.Temperature, temperature)) {
+          throw new Error("Temperature mode change did not complete");
+        }
       } else if (currentMode === OperationMode.Temperature) {
         await this.setTemperatureInternal(temperature);
       } else {
@@ -519,11 +535,13 @@ export class FireplaceCliController extends EventEmitter {
         console.log(
           `Switching from ${OperationMode[currentMode]} mode to Temperature mode...`
         );
-        await this.setModeInternal(OperationMode.Temperature, temperature);
+        if (!await this.setModeInternal(OperationMode.Temperature, temperature)) {
+          throw new Error("Temperature mode change did not complete");
+        }
       }
 
       await this.delay(5_000);
-      const status = await this.refreshStatus();
+      const status = await this.requireStatus();
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));

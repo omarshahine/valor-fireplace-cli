@@ -15,18 +15,20 @@ export enum FlameHeight {
   }
 
 export class FlameHeightUtils {
-  public static ofPercentage(value: number) : FlameHeight {
-    const keys = Object.keys(FlameHeight);
-    const fullSteps = keys.length - 1;
-    const factorStep = value * fullSteps;
-    const index = Math.ceil(factorStep);
-    return Object.values(FlameHeight)[index];
+  private static readonly steps: FlameHeight[] = Object.values(FlameHeight).filter(
+    (height) => height !== FlameHeight.StepUndefined,
+  );
+
+  public static ofPercentage(value: number): FlameHeight {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new RangeError("Flame percentage must be between 0 and 1");
+    }
+    return this.steps[Math.ceil(value * (this.steps.length - 1))];
   }
 
-  public static toPercentage(height: FlameHeight) : number {
-    const values = Object.values(FlameHeight);
-    const index: number = values.indexOf(height);
-    const oneStep = 100 / (values.length - 1);
-    return (index * oneStep) / 100;
+  public static toPercentage(height: FlameHeight): number {
+    const index = this.steps.indexOf(height);
+    if (index < 0) throw new RangeError("Invalid flame height");
+    return index / (this.steps.length - 1);
   }
 }

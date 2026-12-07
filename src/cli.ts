@@ -21,7 +21,19 @@ const command = args[0].toLowerCase();
 // Commands that don't require an IP (e.g. they scan or print help).
 const NO_IP_COMMANDS = new Set(["discover", "help", "--help", "-h"]);
 
-const ip = process.env.FIREPLACE_IP || config.ip || args[args.length - 1];
+// Consume required command operands before resolving the optional address.
+const operands = args.slice(1).filter((arg) => !arg.startsWith("--"));
+const requiredOperands = ["mode", "temp", "temperature", "raw"].includes(command) ? 1 : 0;
+let explicitIp: string | undefined;
+if (command === "raw") {
+  // Preserve split hex input. A trailing non-hex token is an explicit address,
+  // including malformed addresses that must not fall back to configuration.
+  const last = operands[operands.length - 1];
+  if (operands.length > 1 && !/^[0-9a-f]+$/i.test(last)) explicitIp = last;
+} else if (operands.length > requiredOperands) {
+  explicitIp = operands[requiredOperands];
+}
+const ip = explicitIp ?? process.env.FIREPLACE_IP ?? config.ip ?? "";
 
 if (!NO_IP_COMMANDS.has(command)) {
   if (!ip || !isValidIP(ip)) {
@@ -147,7 +159,7 @@ async function main() {
  */
 async function runProbe(ip: string, rest: string[]) {
   const flags = parseFlags(rest);
-  const timeoutMs = parseInt(String(flags.timeout ?? 5000), 10);
+  const timeoutMs = parseDuration(flags.timeout, 5000, "timeout");
 
   console.log(`Probing ${ip}:2000 (timeout ${timeoutMs}ms)...`);
   const result = await ProtocolExplorer.probe(ip, timeoutMs);
@@ -165,11 +177,11 @@ async function runProbe(ip: string, rest: string[]) {
 }
 
 /**
- * `valor-cli raw <hex> [--bare] [--no-etx] [--timeout=ms] [ip]`
+ * `valor-cli raw <hex> [--bare] [--add-etx] [--timeout=ms] [ip]`
  *
  * Send arbitrary hex bytes and dump the response. Defaults to wrapping the
- * input as STX + bridge prefix + <input> + ETX, matching the existing
- * controller's framing. Use --bare to send raw bytes verbatim.
+ * input as STX + bridge prefix + <input>. Commands already containing ETX
+ * need no flag; use --add-etx to append it, or --bare for verbatim bytes.
  *
  * Intended for protocol exploration: discovering unmapped GV60 commands,
  * looking for a soft-reset opcode, observing module response to malformed
@@ -178,24 +190,23 @@ async function runProbe(ip: string, rest: string[]) {
 async function runRaw(ip: string, rest: string[]) {
   const flags = parseFlags(rest);
   const positional = rest.filter((a) => !a.startsWith("--"));
-  // Last positional may be the IP; if there are 2+ positionals and the last
-  // looks like an IP, exclude it from hex input.
+  // Address resolution already separated any explicit trailing address.
   let hexParts = positional;
-  if (positional.length > 1 && isValidIP(positional[positional.length - 1])) {
+  if (explicitIp !== undefined) {
     hexParts = positional.slice(0, -1);
   }
   const hexInput = hexParts.join("");
 
   if (!hexInput) {
     console.error("Error: raw command requires a hex string.");
-    console.error("Example: valor-cli raw 303303              # status request (with prefix+ETX)");
+    console.error("Example: valor-cli raw 3033 --add-etx       # status request (with prefix+ETX)");
     console.error("Example: valor-cli raw 02333030383003 --bare  # send literal bytes");
     process.exit(1);
   }
 
   const usePrefix = !flags.bare;
   const appendEtx = Boolean(flags["add-etx"]);
-  const timeoutMs = parseInt(String(flags.timeout ?? 2000), 10);
+  const timeoutMs = parseDuration(flags.timeout, 2000, "timeout");
 
   console.log(`Sending to ${ip}:2000`);
   console.log(`  Mode:    ${usePrefix ? "framed (prefix + input" + (appendEtx ? " + ETX)" : ")") : "bare (verbatim)"}`);
@@ -239,7 +250,7 @@ async function runRaw(ip: string, rest: string[]) {
  */
 async function runWatch(ip: string, rest: string[]) {
   const flags = parseFlags(rest);
-  const intervalMs = parseInt(String(flags.interval ?? 5000), 10);
+  const intervalMs = parseDuration(flags.interval, 5000, "interval");
 
   console.log(`Watching ${ip}:2000 (poll every ${intervalMs}ms). Press Ctrl+C to stop.\n`);
 
@@ -295,6 +306,18 @@ function parseFlags(input: string[]): Record<string, string | boolean> {
     }
   }
   return out;
+}
+
+function parseDuration(value: string | boolean | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+    throw new Error(`--${name} must be a positive integer in milliseconds`);
+  }
+  const duration = Number(value);
+  if (!Number.isSafeInteger(duration) || duration < 1 || duration > 2_147_483_647) {
+    throw new Error(`--${name} must be between 1 and 2147483647 milliseconds`);
+  }
+  return duration;
 }
 
 function printUsage() {

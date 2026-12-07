@@ -23,10 +23,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "rimraf ./dist && tsc && chmod +x dist/cli.js",
-    "start": "npm run build && node dist/cli.js",
+    "build": "rimraf ./dist && tsc && node scripts/set-executable.cjs",
+    "start": "node dist/cli.js",
     "clean": "rimraf ./dist",
-    "prepublishOnly": "npm run build"
+    "dev": "npm run build && node dist/cli.js",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "fireplace",
