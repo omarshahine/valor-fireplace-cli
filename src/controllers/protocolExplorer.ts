@@ -40,7 +40,7 @@ export interface RawOptions {
 export interface TailHandle {
   /** Stop tailing and close the connection. */
   stop: () => void;
-  /** Resolves when the connection closes for any reason. */
+  /** Resolves on explicit stop; rejects on connection failure or unexpected close. */
   done: Promise<void>;
 }
 
@@ -130,9 +130,9 @@ export class ProtocolExplorer {
    * exploration: probing for unmapped GV60 commands, looking for a soft-reset
    * command, observing how the module responds to malformed input, etc.
    *
-   * By default, wraps the input as: STX + "030303080" + <input> + ETX (matching
-   * the existing controller's framing). Use `--bare` (prefix:false) to send the
-   * exact bytes verbatim.
+   * By default, wraps the input as: STX + "030303080" + <input>.
+   * Use appendEtx:true to append ETX when the input does not include it.
+   * Use `--bare` (prefix:false) to send the exact bytes verbatim.
    */
   public static async sendRaw(ip: string, hex: string, options: RawOptions = {}): Promise<RawResult> {
     const prefix = options.prefix !== false;
@@ -256,10 +256,13 @@ export class ProtocolExplorer {
     let stopped = false;
     let pollTimer: NodeJS.Timeout | null = null;
 
-    const done = new Promise<void>((resolve) => {
+    let failure: Error | undefined;
+    const done = new Promise<void>((resolve, reject) => {
       sock.once("close", () => {
         if (pollTimer) clearInterval(pollTimer);
-        resolve();
+        if (failure) reject(failure);
+        else if (stopped) resolve();
+        else reject(new Error("Watch connection closed unexpectedly"));
       });
     });
 
@@ -268,8 +271,9 @@ export class ProtocolExplorer {
         if (stopped) return;
         try {
           sock.write(Buffer.from(STANDARD_PREFIX_HEX + STATUS_REQUEST_HEX, "hex"));
-        } catch {
-          // socket closed; close handler will clean up
+        } catch (err) {
+          failure = err as Error;
+          sock.destroy();
         }
       };
       send();
@@ -296,8 +300,9 @@ export class ProtocolExplorer {
       }
     });
 
-    sock.on("error", () => {
-      // Surfaced via close handler.
+    sock.on("error", (err) => {
+      failure = err;
+      sock.destroy();
     });
 
     sock.connect(PORT, ip);

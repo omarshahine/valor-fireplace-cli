@@ -40,6 +40,8 @@ git clone https://github.com/omarshahine/valor-fireplace-cli.git
 cd valor-fireplace-cli
 npm install
 npm run build
+# Build and run from source:
+npm run dev -- --help
 ```
 
 ### Configure Your Fireplace
@@ -53,8 +55,10 @@ nano .fireplace-config
 
 Set your fireplace's IP address in `.fireplace-config`:
 ```bash
-FIREPLACE_IP=192.168.1.XXX  # Replace with your fireplace's IP
-TEMPERATURE_UNIT=F          # F for Fahrenheit, C for Celsius
+# Replace with your fireplace IP
+FIREPLACE_IP=192.168.1.100
+# F for Fahrenheit, C for Celsius
+TEMPERATURE_UNIT=F
 ```
 
 ### Use It
@@ -155,6 +159,8 @@ source ~/.zshrc
 ```bash
 valor-cli status 192.168.1.141
 ```
+
+An explicit command address takes precedence over `FIREPLACE_IP`, followed by the configuration file.
 
 ## Temperature Guide
 
