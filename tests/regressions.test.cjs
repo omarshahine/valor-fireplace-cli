@@ -354,3 +354,11 @@ test("final status failure preserves an incomplete mode transition error", async
     assert.equal(closed, true);
   }
 });
+
+
+test("CLI rejects a missing address before opening a connection", async () => {
+  const result = await cli(["status"]);
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.errors.includes("Error: Missing IP address."));
+  assert.equal(result.calls.length, 0);
+});
