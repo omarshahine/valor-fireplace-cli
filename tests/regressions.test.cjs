@@ -236,11 +236,7 @@ test("clean source packs an executable CLI that starts in a production install",
     assert.match(help, /Usage: valor-cli/);
     if (process.platform !== "win32") assert.ok(fs.statSync(path.join(installed, "dist", "cli.js")).mode & 0o111);
   } finally {
-    if (process.platform === "darwin") {
-      execFileSync("/usr/bin/trash", [root]);
-    } else {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -337,4 +333,24 @@ test("mode transition failure prints final appliance status before rejecting", a
   assert.ok(events.indexOf("synthetic status") < events.indexOf("closed"));
   assert.ok(events.includes("synthetic status"));
   assert.ok(!events.some(event => String(event).includes("✓ Mode set")));
+});
+
+
+test("final status failure preserves an incomplete mode transition error", async () => {
+  for (const ok of [false, true]) {
+    const controller = new FireplaceCliController("192.0.2.1");
+    let reads = 0;
+    let closed = false;
+    controller.requireStatus = async () => {
+      if (++reads === 1) return {};
+      throw Error("final status unavailable");
+    };
+    controller.setModeInternal = async () => ok;
+    controller.delay = async () => {};
+    controller.closeConnection = () => { closed = true; };
+    await assert.rejects(controller.setMode(OperationMode.Eco),
+      ok ? /final status unavailable/ : /Mode change did not complete/);
+    assert.equal(reads, 2);
+    assert.equal(closed, true);
+  }
 });

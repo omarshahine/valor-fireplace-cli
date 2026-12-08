@@ -510,7 +510,11 @@ export class FireplaceCliController extends EventEmitter {
       await this.requireStatus();
       const ok = await this.setModeInternal(mode);
       await this.delay(5_000);
-      const status = await this.requireStatus();
+      const status = await this.requireStatus().catch((error) => {
+        if (ok) throw error;
+        // An unavailable diagnostic status must not hide the failed transition.
+        return undefined;
+      });
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));
