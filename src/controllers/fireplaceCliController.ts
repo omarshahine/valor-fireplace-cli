@@ -90,7 +90,12 @@ export class FireplaceCliController extends EventEmitter {
     }
     console.log("Turning off guard flame...");
     this.shuttingDown = true;
-    await this.sendCommand("313003");
+    try {
+      await this.sendCommand("313003");
+    } catch (error) {
+      this.shuttingDown = false;
+      throw error;
+    }
     // Empirically shutdown takes ~25-30s on a warm system (gas valve closes,
     // pilot millivolts decay, thermopile latch releases). One observed run
     // at 2026-05-17 completed in 26s — comfortably under the 45s ceiling
@@ -503,13 +508,14 @@ export class FireplaceCliController extends EventEmitter {
     try {
       console.log(`Setting mode to ${OperationMode[mode]}...`);
       await this.requireStatus();
-      if (!await this.setModeInternal(mode)) throw new Error("Mode change did not complete");
+      const ok = await this.setModeInternal(mode);
       await this.delay(5_000);
       const status = await this.requireStatus();
       if (status) {
         console.log("\nFireplace Status:");
         console.log(this.formatStatus(status));
       }
+      if (!ok) throw new Error("Mode change did not complete; check the appliance status");
       console.log(`✓ Mode set to ${OperationMode[mode]}`);
     } finally {
       this.closeConnection();

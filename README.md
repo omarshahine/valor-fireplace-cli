@@ -252,6 +252,10 @@ valor-fireplace-cli/
 npm run build
 ```
 
+`npm start -- <command>` runs the existing build in `dist`. When working from
+source, run `npm run build` first, or use `npm run dev -- <command>` to
+build before running. The installed npm package already includes the build.
+
 ### Clean Build
 ```bash
 npm run clean && npm run build
