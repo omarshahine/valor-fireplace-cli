@@ -218,23 +218,26 @@ test("clean source packs an executable CLI that starts in a production install",
   const { execFileSync } = require("node:child_process");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "valor-pack-test-"));
   const source = path.join(root, "source"), install = path.join(root, "install");
-  fs.mkdirSync(source); fs.mkdirSync(install);
-  for (const entry of ["package.json", "package-lock.json", "tsconfig.json", "src", "scripts"]) {
-    fs.cpSync(entry, path.join(source, entry), { recursive: true });
+  try {
+    fs.mkdirSync(source); fs.mkdirSync(install);
+    for (const entry of ["package.json", "package-lock.json", "tsconfig.json", "src", "scripts"]) {
+      fs.cpSync(entry, path.join(source, entry), { recursive: true });
+    }
+    fs.symlinkSync(path.resolve("node_modules"), path.join(source, "node_modules"), "junction");
+    assert.equal(fs.existsSync(path.join(source, "dist")), false);
+    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+    const output = execFileSync(npm, ["pack", "--json"], { cwd: source, encoding: "utf8" });
+    const pack = JSON.parse(output.slice(output.indexOf("[")))[0];
+    assert.ok(pack.files.some(file => file.path === "dist/cli.js"));
+    execFileSync(npm, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", path.join(source, pack.filename)], { cwd: install, encoding: "utf8" });
+    const installed = path.join(install, "node_modules", "valor-fireplace-cli");
+    assert.equal(fs.existsSync(path.join(installed, "node_modules", "typescript")), false);
+    const help = execFileSync(npm, ["start", "--", "--help"], { cwd: installed, encoding: "utf8" });
+    assert.match(help, /Usage: valor-cli/);
+    if (process.platform !== "win32") assert.ok(fs.statSync(path.join(installed, "dist", "cli.js")).mode & 0o111);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
-  fs.symlinkSync(path.resolve("node_modules"), path.join(source, "node_modules"), "junction");
-  assert.equal(fs.existsSync(path.join(source, "dist")), false);
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const output = execFileSync(npm, ["pack", "--json"], { cwd: source, encoding: "utf8" });
-  const pack = JSON.parse(output.slice(output.indexOf("[")))[0];
-  assert.ok(pack.files.some(file => file.path === "dist/cli.js"));
-  execFileSync(npm, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", path.join(source, pack.filename)], { cwd: install, encoding: "utf8" });
-  const installed = path.join(install, "node_modules", "valor-fireplace-cli");
-  assert.equal(fs.existsSync(path.join(installed, "node_modules", "typescript")), false);
-  const help = execFileSync(npm, ["start", "--", "--help"], { cwd: installed, encoding: "utf8" });
-  assert.match(help, /Usage: valor-cli/);
-  if (process.platform !== "win32") assert.ok(fs.statSync(path.join(installed, "dist", "cli.js")).mode & 0o111);
-  // Temporary fixtures are retained for inspection and cleaned by the host.
 });
 
 
@@ -281,4 +284,81 @@ test("failed ignition write clears the in-progress flag so ignition can retry", 
   controller.refreshStatus = async () => undefined;
   assert.equal(await controller.igniteFireplace(), true);
   assert.equal(writes, 1);
+});
+
+
+test("CLI names rejected address tokens before opening a connection", async () => {
+  for (const args of [["status"], ["mode", "eco"], ["temp", "72"], ["probe"], ["watch"], ["raw", "30", "33"]]) {
+    const invalid = await cli([...args, "bad-address"], { config: { ip: "192.0.2.1" } });
+    assert.equal(invalid.exitCode, 1);
+    assert.match(invalid.errors.join(" "), /Invalid IP address 'bad-address'/);
+    assert.equal(invalid.calls.length, 0);
+    if (args[0] !== "raw") {
+      const extra = await cli([...args, "192.0.2.1", "extra-token"]);
+      assert.equal(extra.exitCode, 1);
+      assert.match(extra.errors.join(" "), /Unexpected argument 'extra-token'/);
+      assert.equal(extra.calls.length, 0);
+    }
+  }
+});
+
+test("failed shutdown write clears the in-progress flag so shutdown can retry", async () => {
+  const controller = new FireplaceCliController("192.0.2.1");
+  controller.sendCommand = async () => { throw Error("shutdown write failed"); };
+  await assert.rejects(controller.guardFlameOff(), /shutdown write failed/);
+  assert.equal(controller.shuttingDown, false);
+  let writes = 0;
+  controller.sendCommand = async () => { writes++; return true; };
+  controller.waitForTransition = async () => true;
+  assert.equal(await controller.guardFlameOff(), true);
+  assert.equal(writes, 1);
+});
+
+test("mode transition failure prints final appliance status before rejecting", async () => {
+  const controller = new FireplaceCliController("192.0.2.1");
+  const events = [];
+  controller.requireStatus = async () => { events.push("status"); return {}; };
+  controller.setModeInternal = async () => false;
+  controller.delay = async () => {};
+  controller.formatStatus = () => { events.push("formatted"); return "synthetic status"; };
+  controller.closeConnection = () => { events.push("closed"); };
+  const originalLog = console.log;
+  console.log = message => events.push(message);
+  try {
+    await assert.rejects(controller.setMode(OperationMode.Eco), /Mode change did not complete/);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(events.filter(event => event === "status").length, 2);
+  assert.ok(events.indexOf("synthetic status") < events.indexOf("closed"));
+  assert.ok(events.includes("synthetic status"));
+  assert.ok(!events.some(event => String(event).includes("✓ Mode set")));
+});
+
+
+test("final status failure preserves an incomplete mode transition error", async () => {
+  for (const ok of [false, true]) {
+    const controller = new FireplaceCliController("192.0.2.1");
+    let reads = 0;
+    let closed = false;
+    controller.requireStatus = async () => {
+      if (++reads === 1) return {};
+      throw Error("final status unavailable");
+    };
+    controller.setModeInternal = async () => ok;
+    controller.delay = async () => {};
+    controller.closeConnection = () => { closed = true; };
+    await assert.rejects(controller.setMode(OperationMode.Eco),
+      ok ? /final status unavailable/ : /Mode change did not complete/);
+    assert.equal(reads, 2);
+    assert.equal(closed, true);
+  }
+});
+
+
+test("CLI rejects a missing address before opening a connection", async () => {
+  const result = await cli(["status"]);
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.errors.includes("Error: Missing IP address."));
+  assert.equal(result.calls.length, 0);
 });

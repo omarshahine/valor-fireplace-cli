@@ -32,12 +32,17 @@ if (command === "raw") {
   if (operands.length > 1 && !/^[0-9a-f]+$/i.test(last)) explicitIp = last;
 } else if (operands.length > requiredOperands) {
   explicitIp = operands[requiredOperands];
+  const unexpected = operands[requiredOperands + 1];
+  if (unexpected !== undefined && !NO_IP_COMMANDS.has(command)) {
+    console.error(`Error: Unexpected argument '${unexpected}'. Provide only one IP address.`);
+    process.exit(1);
+  }
 }
 const ip = explicitIp ?? (process.env.FIREPLACE_IP || config.ip || "");
 
 if (!NO_IP_COMMANDS.has(command)) {
   if (!ip || !isValidIP(ip)) {
-    console.error("Error: Invalid or missing IP address.");
+    console.error(ip ? `Error: Invalid IP address '${ip}'.` : "Error: Missing IP address.");
     console.error(
       "Either set FIREPLACE_IP environment variable or provide IP as last argument."
     );
